@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Tic-Tac-Toe — Python Minimax AI</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 100vh; margin: 0; background: #0f172a; color: #e2e8f0;
+  }
+  h1 { font-weight: 600; margin: 0 0 4px; letter-spacing: .5px; }
+  .subtitle { color: #64748b; font-size: .85rem; margin-bottom: 18px; }
+  #status { height: 26px; font-size: 1.05rem; margin-bottom: 14px; color: #94a3b8; }
+  #board {
+    display: grid; grid-template-columns: repeat(3, 96px); grid-template-rows: repeat(3, 96px);
+    gap: 8px; background: #1e293b; padding: 10px; border-radius: 14px;
+    box-shadow: 0 10px 40px rgba(0,0,0,.45);
+  }
+  .cell {
+    background: #334155; border: none; border-radius: 10px;
+    font-size: 2.6rem; font-weight: 700; color: #e2e8f0; cursor: pointer;
+    transition: background .15s, transform .1s;
+  }
+  .cell:hover:enabled { background: #475569; }
+  .cell:active:enabled { transform: scale(.96); }
+  .cell.x { color: #38bdf8; }
+  .cell.o { color: #f472b6; }
+  .cell.win { background: #166534; }
+  #controls { margin-top: 16px; display: flex; gap: 12px; align-items: center; }
+  button, select {
+    background: #334155; color: #e2e8f0; border: none; border-radius: 8px;
+    padding: 8px 16px; font-size: .95rem; cursor: pointer;
+  }
+  button:hover { background: #475569; }
+  select { border: 1px solid #334155; }
+  #score { margin-top: 12px; color: #64748b; font-size: .9rem; }
+  .thinking { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .45; } }
+</style>
+</head>
+<body>
+<h1>Tic-Tac-Toe</h1>
+<div class="subtitle">HTML/CSS front-end &middot; minimax logic running in Python</div>
+<div id="status">You are X — your move</div>
+<div id="board"></div>
+<div id="controls">
+  <label>AI difficulty:
+    <select id="difficulty">
+      <option value="easy">easy</option>
+      <option value="medium">medium</option>
+      <option value="hard" selected>hard</option>
+    </select>
+  </label>
+  <button id="reset">New Game</button>
+</div>
+<div id="score">You 0 · Draws 0 · AI 0</div>
+
+<script>
+// ---- Pure view code: no rules, no AI. The Python server owns the game. ----
+const status = document.getElementById('status');
+const scoreEl = document.getElementById('score');
+const diffSel = document.getElementById('difficulty');
+const boardEl = document.getElementById('board');
+const cells = [];
+
+let busy = false;
+let scores = { You: 0, Draws: 0, AI: 0 };
+
+for (let i = 0; i < 9; i++) {
+  const c = document.createElement('button');
+  c.className = 'cell';
+  c.addEventListener('click', () => play(i));
+  boardEl.appendChild(c);
+  cells.push(c);
+}
+
+async function play(i) {
+  if (busy || cells[i].textContent !== ' ') return;
+  busy = true;
+  try {
+    const board = cells.map(c => c.textContent === ' ' ? '' : c.textContent);
+    board[i] = 'X';                              // optimistic human move
+    const r = await fetch('/api/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ board, difficulty: diffSel.value }),
+    });
+    if (!r.ok) throw new Error('server said ' + r.status);
+    render(await r.json());
+  } catch (e) {
+    status.textContent = 'Server unreachable — is server.py running?';
+  } finally {
+    busy = false;
+  }
+}
+
+function render(r) {
+  r.board.forEach((mark, i) => {
+    cells[i].textContent = mark || ' ';
+    cells[i].className = 'cell' + (mark ? ' ' + mark.toLowerCase() : '')
+      + (r.line && r.line.includes(i) ? ' win' : '');
+  });
+
+  if (r.result === 'draw')           { scores.Draws++; status.textContent = "It's a draw — that's the best you can do."; }
+  else if (r.result === 'winner' && r.symbol === 'X') { scores.You++; status.textContent = 'You win! The AI must have glitched.'; }
+  else if (r.result === 'winner')    { scores.AI++; status.textContent = 'AI wins. Minimax does not lose.'; }
+  else status.textContent = 'You are X — your move';
+
+  scoreEl.textContent = `You ${scores.You} · Draws ${scores.Draws} · AI ${scores.AI}`;
+}
+
+document.getElementById('reset').addEventListener('click', () => {
+  cells.forEach(c => { c.textContent = ' '; c.className = 'cell'; });
+  status.textContent = 'You are X — your move';
+});
+</script>
+</body>
+</html>
