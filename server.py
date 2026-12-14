@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Tiny Python backend for the HTML/CSS tic-tac-toe front-end.
 
-All game logic lives in ../logic.py (imported here). The web page is a
-dumb, pretty face: it sends the board after your move, the server plays
-the AI's minimax move and returns the updated board + result.
+All game logic lives in logic.py next to this file (a copy in the parent
+directory is also accepted).  The web page is a dumb, pretty face: it sends
+the board after your move, the server plays the AI's step and returns the
+updated board + result.
 
 Run:  python3 server.py   →  http://localhost:8787
 """
@@ -13,12 +14,16 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# Import the shared logic module from the parent directory
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# import logic  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))
+PARENT = os.path.dirname(HERE)
+
+# Import the shared logic module: prefer the copy in this directory, but keep
+# the parent directory importable for older layouts that used ../logic.py.
+sys.path.insert(0, PARENT)
+sys.path.insert(0, HERE)
+import logic  # noqa: E402
 
 PORT = int(os.environ.get("PORT", 8787))
-HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,6 +32,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -44,22 +50,27 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", 0))
             req = json.loads(self.rfile.read(length))
+            if not isinstance(req, dict):
+                raise ValueError
         except (ValueError, json.JSONDecodeError):
             return self._send(400, {"error": "bad JSON"})
 
-        board, difficulty = self._validate(req)
-        if board is None:
-            return self._send(400, {"error": "invalid board"})
+        board, difficulty, error = self._validate(req)
+        if error:
+            return self._send(400, {"error": error})
 
-        # Did the human's last move end the game?
-        result, symbol, line = logic.winner(board)
-        if result:
-            return self._send(200, self._reply(board, result, symbol, line))
+        try:
+            # Did the human's last move end the game?
+            result, symbol, line = logic.winner(board)
+            if result:
+                return self._send(200, self._reply(board, result, symbol, line))
 
-        # Otherwise: AI's turn (minimax lives in logic.py)
-        board[logic.ai_move(board, difficulty)] = logic.AI
-        result, symbol, line = logic.winner(board)
-        self._send(200, self._reply(board, result, symbol, line))
+            # Otherwise: AI's turn (minimax lives in logic.py)
+            board[logic.ai_move(board, difficulty)] = logic.AI
+            result, symbol, line = logic.winner(board)
+            self._send(200, self._reply(board, result, symbol, line))
+        except Exception:  # never leave the browser hanging on a server bug
+            self._send(500, {"error": "internal error"})
 
     @staticmethod
     def _reply(board, result, symbol, line):
@@ -67,14 +78,19 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _validate(req):
-        """Return (board, difficulty) or (None, None) if the payload is bad."""
+        """Return (board, difficulty, error); error is None when valid."""
         board = req.get("board")
         if (not isinstance(board, list) or len(board) != 9
                 or any(v not in (logic.EMPTY, logic.HUMAN, logic.AI) for v in board)):
-            return None, None
+            return None, None, "invalid board"
         if board.count(logic.HUMAN) != board.count(logic.AI) + 1:
-            return None, None  # humans alternate; X must be exactly one ahead
-        return board[:], req.get("difficulty", "hard")
+            return None, None, "invalid board"  # humans alternate; X is one ahead
+
+        difficulty = req.get("difficulty", "hard")
+        if difficulty not in logic.DIFFICULTIES:
+            difficulty = "hard"
+
+        return board[:], difficulty, None
 
     def log_message(self, fmt, *args):  # keep the console quiet
         pass
