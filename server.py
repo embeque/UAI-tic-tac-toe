@@ -4,7 +4,8 @@
 All game logic lives in logic.py next to this file (a copy in the parent
 directory is also accepted).  The web page is a dumb, pretty face: it sends
 the board after your move, the server plays the AI's step and returns the
-updated board + result.
+updated board + result, plus a small evaluation of the position and of both
+last moves.
 
 Run:  python3 server.py   →  http://localhost:8787
 """
@@ -55,42 +56,75 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError):
             return self._send(400, {"error": "bad JSON"})
 
-        board, difficulty, error = self._validate(req)
+        board, difficulty, move, error = self._validate(req)
         if error:
             return self._send(400, {"error": error})
 
         try:
+            # Analysis of the human's move: rebuild the board as it was just
+            # before it and see what the best reply for the human was worth.
+            analysis = None
+            if move is not None:
+                before = board[:]
+                before[move] = logic.EMPTY
+                human_best, human_scores = logic.analyse(before, logic.HUMAN)
+                analysis = {
+                    "eval": None,
+                    "human_loss": human_scores[move] - human_best,
+                    "ai_loss": None,
+                }
+
             # Did the human's last move end the game?
             result, symbol, line = logic.winner(board)
             if result:
-                return self._send(200, self._reply(board, result, symbol, line))
+                if analysis:
+                    analysis["eval"] = -logic.evaluate(board, logic.HUMAN)
+                return self._send(200, self._reply(board, result, symbol, line, analysis))
 
             # Otherwise: AI's turn (minimax lives in logic.py)
-            board[logic.ai_move(board, difficulty)] = logic.AI
+            ai_best, ai_scores = logic.analyse(board, logic.AI)
+            ai_index = logic.choose_move(board, difficulty, (ai_best, ai_scores))
+            if analysis:
+                analysis["ai_loss"] = ai_best - ai_scores[ai_index]
+            board[ai_index] = logic.AI
             result, symbol, line = logic.winner(board)
-            self._send(200, self._reply(board, result, symbol, line))
+            if analysis:
+                analysis["eval"] = -logic.evaluate(board, logic.HUMAN)
+
+            self._send(200, self._reply(board, result, symbol, line, analysis))
         except Exception:  # never leave the browser hanging on a server bug
             self._send(500, {"error": "internal error"})
 
     @staticmethod
-    def _reply(board, result, symbol, line):
-        return {"board": board, "result": result, "symbol": symbol, "line": line}
+    def _reply(board, result, symbol, line, analysis):
+        return {
+            "board": board,
+            "result": result,
+            "symbol": symbol,
+            "line": line,
+            "analysis": analysis,
+        }
 
     @staticmethod
     def _validate(req):
-        """Return (board, difficulty, error); error is None when valid."""
+        """Return (board, difficulty, move, error); error is None when valid."""
         board = req.get("board")
         if (not isinstance(board, list) or len(board) != 9
                 or any(v not in (logic.EMPTY, logic.HUMAN, logic.AI) for v in board)):
-            return None, None, "invalid board"
+            return None, None, None, "invalid board"
         if board.count(logic.HUMAN) != board.count(logic.AI) + 1:
-            return None, None, "invalid board"  # humans alternate; X is one ahead
+            return None, None, None, "invalid board"  # humans alternate; X is one ahead
 
         difficulty = req.get("difficulty", "hard")
         if difficulty not in logic.DIFFICULTIES:
             difficulty = "hard"
 
-        return board[:], difficulty, None
+        move = req.get("move")
+        if not (isinstance(move, int) and not isinstance(move, bool)
+                and 0 <= move < 9 and board[move] == logic.HUMAN):
+            move = None  # analysis is optional: older clients may omit it
+
+        return board[:], difficulty, move, None
 
     def log_message(self, fmt, *args):  # keep the console quiet
         pass
